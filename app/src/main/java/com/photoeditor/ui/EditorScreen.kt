@@ -427,34 +427,14 @@ fun EditorScreen(
                                         Text(label("لا توجد طبقات بعد", "No layers yet"), color = MutedText, style = MaterialTheme.typography.labelSmall)
                                     } else {
                                         Column(
-                                            Modifier.fillMaxWidth().heightIn(max = 248.dp).verticalScroll(rememberScrollState()),
+                                            Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
                                             verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
                                             layers.asReversed().forEach { layer ->
-                                                val layerIndex = layers.indexOfFirst { it.id == layer.id }
                                                 val selected = layer.id == selectedLayerId
-                                                Column(
+                                                Row(
                                                     Modifier.fillMaxWidth()
-                                                        .pointerInput(layer.id, layers.size) {
-                                                            var accumulated = 0f
-                                                            val threshold = 34.dp.toPx()
-                                                            detectDragGestures(
-                                                                onDragStart = { onSelectLayer(layer.id) },
-                                                                onDragEnd = { accumulated = 0f },
-                                                                onDragCancel = { accumulated = 0f }
-                                                            ) { change, dragAmount ->
-                                                                change.consume()
-                                                                accumulated += dragAmount.y
-                                                                while (accumulated <= -threshold) {
-                                                                    onMoveLayer(layer.id, 1)
-                                                                    accumulated += threshold
-                                                                }
-                                                                while (accumulated >= threshold) {
-                                                                    onMoveLayer(layer.id, -1)
-                                                                    accumulated -= threshold
-                                                                }
-                                                            }
-                                                        }
+                                                        .height(38.dp)
                                                         .combinedClickable(
                                                             onClick = { onSelectLayer(layer.id) },
                                                             onDoubleClick = {
@@ -464,29 +444,45 @@ fun EditorScreen(
                                                         )
                                                         .background(if (selected) Color(0xFF303D4C) else Color(0xFF202329), RoundedCornerShape(3.dp))
                                                         .border(1.dp, if (selected) Color(0xFF4DA5F5) else Color(0xFF343941), RoundedCornerShape(3.dp))
-                                                        .padding(horizontal = 3.dp, vertical = 2.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(0.dp)
+                                                        .padding(horizontal = 3.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                                                 ) {
-                                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        Box(
-                                                            Modifier.size(28.dp).background(Color(0xFF16191E), RoundedCornerShape(2.dp))
-                                                                .border(1.dp, Color(0xFF454B56), RoundedCornerShape(2.dp)),
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            Text("▧", color = if (selected) Color(0xFF8BC5FF) else MutedText, style = MaterialTheme.typography.labelMedium)
-                                                        }
-                                                        Spacer(Modifier.width(5.dp))
-                                                        Text(layer.name, modifier = Modifier.weight(1f), color = if (selected) Color(0xFF9BD0FF) else MainText, maxLines = 1, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, style = MaterialTheme.typography.labelSmall)
-                                                        TextButton(onClick = { onToggleLayerVisibility(layer.id, !layer.visible) }, modifier = Modifier.height(30.dp), contentPadding = PaddingValues(horizontal = 3.dp, vertical = 0.dp)) { Text(if (layer.visible) "◉" else "○", color = MutedText, style = MaterialTheme.typography.labelMedium) }
-                                                        TextButton(onClick = { onToggleLayerLock(layer.id, !layer.locked) }, modifier = Modifier.height(30.dp), contentPadding = PaddingValues(horizontal = 3.dp, vertical = 0.dp)) { Text(if (layer.locked) "🔒" else "◇", color = if (layer.locked) Color(0xFFFFC66D) else MutedText, style = MaterialTheme.typography.labelSmall) }
-                                                    }
-                                                    Row(Modifier.fillMaxWidth().height(26.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                        Text(layer.kind.name, color = MutedText, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-                                                        TextButton(onClick = { onDeleteLayer(layer.id) }, modifier = Modifier.height(26.dp), contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)) { Text("×", color = Color(0xFFFF8585), style = MaterialTheme.typography.labelSmall) }
-                                                    }
+                                                    Box(
+                                                        Modifier.size(24.dp).background(Color(0xFF16191E), RoundedCornerShape(2.dp))
+                                                            .border(1.dp, Color(0xFF454B56), RoundedCornerShape(2.dp)),
+                                                        contentAlignment = Alignment.Center
+                                                    ) { Text("▧", color = if (selected) Color(0xFF8BC5FF) else MutedText, style = MaterialTheme.typography.labelSmall) }
+                                                    Text(layer.name, modifier = Modifier.weight(1f), color = if (selected) Color(0xFF9BD0FF) else MainText, maxLines = 1, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, style = MaterialTheme.typography.labelSmall)
+                                                    TextButton(onClick = { onToggleLayerVisibility(layer.id, !layer.visible) }, modifier = Modifier.size(26.dp), contentPadding = PaddingValues(0.dp)) { Text(if (layer.visible) "●" else "○", color = MutedText, style = MaterialTheme.typography.labelSmall) }
+                                                    TextButton(onClick = { onToggleLayerLock(layer.id, !layer.locked) }, modifier = Modifier.size(26.dp), contentPadding = PaddingValues(0.dp)) { Text(if (layer.locked) "🔒" else "◇", color = if (layer.locked) Color(0xFFFFC66D) else MutedText, style = MaterialTheme.typography.labelSmall) }
+                                                    TextButton(onClick = { onDeleteLayer(layer.id) }, modifier = Modifier.size(24.dp), contentPadding = PaddingValues(0.dp)) { Text("×", color = Color(0xFFFF8585), style = MaterialTheme.typography.labelSmall) }
+                                                    Box(
+                                                        Modifier.width(22.dp).fillMaxHeight()
+                                                            .pointerInput(layer.id, layers.size) {
+                                                                var accumulated = 0f
+                                                                val step = 38.dp.toPx()
+                                                                detectDragGestures(
+                                                                    onDragStart = { onSelectLayer(layer.id) },
+                                                                    onDragEnd = { accumulated = 0f },
+                                                                    onDragCancel = { accumulated = 0f }
+                                                                ) { change, delta ->
+                                                                    change.consume()
+                                                                    accumulated += delta.y
+                                                                    while (accumulated <= -step) {
+                                                                        onMoveLayer(layer.id, 1)
+                                                                        accumulated += step
+                                                                    }
+                                                                    while (accumulated >= step) {
+                                                                        onMoveLayer(layer.id, -1)
+                                                                        accumulated -= step
+                                                                    }
+                                                                }
+                                                            },
+                                                        contentAlignment = Alignment.Center
+                                                    ) { Text("⠿", color = Color(0xFF9AA6B5), style = MaterialTheme.typography.labelMedium) }
                                                 }
                                             }
-                                        }
                                         val selectedLayer = layers.firstOrNull { it.id == selectedLayerId }
                                         if (selectedLayer != null && transformControlsLayerId == selectedLayer.id) {
                                             PanelCard(label("تحويل الطبقة", "Layer Transform")) {
@@ -768,7 +764,7 @@ fun EditorScreen(
 private fun PanelCard(title: String, content: @Composable ColumnScope.() -> Unit) {
     var dragOffset by remember(title) { mutableStateOf(Offset(0f, 0f)) }
     val startY = when (title) {
-        "Layers", "الطبقات" -> 44
+        "Layers", "الطبقات" -> 48
         "Properties", "الخصائص" -> 310
         "Colors", "الألوان" -> 520
         "History", "السجل" -> 650
@@ -777,7 +773,7 @@ private fun PanelCard(title: String, content: @Composable ColumnScope.() -> Unit
     }
     val startX = when (title) { "Colors", "الألوان" -> 150; "Shapes", "الأشكال" -> 150; else -> 0 }
     Column(
-        Modifier.width(if (title == "Layers" || title == "الطبقات") 190.dp else 156.dp).offset { IntOffset(startX.dp.roundToPx() + dragOffset.x.roundToInt(), startY.dp.roundToPx() + dragOffset.y.roundToInt()) }
+        Modifier.align(Alignment.TopLeft).width(if (title == "Layers" || title == "الطبقات") 154.dp else 156.dp).offset { IntOffset((if (title == "Layers" || title == "الطبقات") 8 else startX).dp.roundToPx() + dragOffset.x.roundToInt(), startY.dp.roundToPx() + dragOffset.y.roundToInt()) }
             .background(Color(0xFF22262D), RoundedCornerShape(5.dp)).border(1.dp, if (title == "Layers" || title == "الطبقات") Color(0xFF4B5563) else PanelEdge, RoundedCornerShape(5.dp)).padding(5.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
         content = {
