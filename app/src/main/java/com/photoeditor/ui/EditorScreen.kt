@@ -483,6 +483,7 @@ fun EditorScreen(
                                                     ) { Text("⠿", color = Color(0xFF9AA6B5), style = MaterialTheme.typography.labelMedium) }
                                                 }
                                             }
+                                        } // close layer list Column
                                         val selectedLayer = layers.firstOrNull { it.id == selectedLayerId }
                                         if (selectedLayer != null && transformControlsLayerId == selectedLayer.id) {
                                             PanelCard(label("تحويل الطبقة", "Layer Transform")) {
