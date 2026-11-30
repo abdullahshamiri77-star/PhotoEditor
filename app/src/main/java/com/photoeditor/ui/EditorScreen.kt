@@ -434,7 +434,7 @@ fun EditorScreen(
                                                 val selected = layer.id == selectedLayerId
                                                 Row(
                                                     Modifier.fillMaxWidth()
-                                                        .height(38.dp)
+                                                        .height(52.dp)
                                                         .combinedClickable(
                                                             onClick = { onSelectLayer(layer.id) },
                                                             onDoubleClick = {
@@ -453,7 +453,27 @@ fun EditorScreen(
                                                             .border(1.dp, Color(0xFF454B56), RoundedCornerShape(2.dp)),
                                                         contentAlignment = Alignment.Center
                                                     ) { Text("▧", color = if (selected) Color(0xFF8BC5FF) else MutedText, style = MaterialTheme.typography.labelSmall) }
-                                                    Text(layer.name, modifier = Modifier.weight(1f), color = if (selected) Color(0xFF9BD0FF) else MainText, maxLines = 1, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, style = MaterialTheme.typography.labelSmall)
+                                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+                                                        Text(layer.name, color = if (selected) Color(0xFF9BD0FF) else MainText, maxLines = 1, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, style = MaterialTheme.typography.labelSmall)
+                                                        var layerOpacityText by remember(layer.id) { mutableStateOf((layer.opacity * 100).toInt().toString()) }
+                                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                            Text(label("عتمة", "Opacity"), color = MutedText, style = MaterialTheme.typography.labelSmall)
+                                                            OutlinedTextField(
+                                                                value = layerOpacityText,
+                                                                onValueChange = { input ->
+                                                                    layerOpacityText = input.filter { it.isDigit() }.take(3)
+                                                                    val percent = layerOpacityText.toIntOrNull()
+                                                                    if (percent != null && percent in 0..100) onLayerOpacityChange(layer.id, percent / 100f)
+                                                                },
+                                                                modifier = Modifier.width(48.dp).height(30.dp),
+                                                                singleLine = true,
+                                                                textStyle = MaterialTheme.typography.labelSmall,
+                                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                                enabled = !layer.locked
+                                                            )
+                                                            Text("%", color = MutedText, style = MaterialTheme.typography.labelSmall)
+                                                        }
+                                                    }
                                                     TextButton(onClick = { onToggleLayerVisibility(layer.id, !layer.visible) }, modifier = Modifier.size(26.dp), contentPadding = PaddingValues(0.dp)) { Text(if (layer.visible) "●" else "○", color = MutedText, style = MaterialTheme.typography.labelSmall) }
                                                     TextButton(onClick = { onToggleLayerLock(layer.id, !layer.locked) }, modifier = Modifier.size(26.dp), contentPadding = PaddingValues(0.dp)) { Text(if (layer.locked) "🔒" else "◇", color = if (layer.locked) Color(0xFFFFC66D) else MutedText, style = MaterialTheme.typography.labelSmall) }
                                                     TextButton(onClick = { onDeleteLayer(layer.id) }, modifier = Modifier.size(24.dp), contentPadding = PaddingValues(0.dp)) { Text("×", color = Color(0xFFFF8585), style = MaterialTheme.typography.labelSmall) }
@@ -461,7 +481,7 @@ fun EditorScreen(
                                                         Modifier.width(22.dp).fillMaxHeight()
                                                             .pointerInput(layer.id, layers.size) {
                                                                 var accumulated = 0f
-                                                                val step = 38.dp.toPx()
+                                                                val step = 52.dp.toPx()
                                                                 detectDragGestures(
                                                                     onDragStart = { onSelectLayer(layer.id) },
                                                                     onDragEnd = { accumulated = 0f },
@@ -518,28 +538,7 @@ fun EditorScreen(
                                                 }
                                             }
                                         }
-                                        if (selectedLayer != null) {
-                                            var opacityPercentText by remember(selectedLayer.id) { mutableStateOf((selectedLayer.opacity * 100).toInt().toString()) }
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(label("العتامة", "Opacity"), color = MainText, style = MaterialTheme.typography.labelSmall)
-                                                Spacer(Modifier.weight(1f))
-                                                OutlinedTextField(
-                                                    value = opacityPercentText,
-                                                    onValueChange = { input ->
-                                                        opacityPercentText = input.filter { it.isDigit() }.take(3)
-                                                        val percent = opacityPercentText.toIntOrNull()
-                                                        if (percent != null && percent in 0..100) onLayerOpacityChange(selectedLayer.id, percent / 100f)
-                                                    },
-                                                    modifier = Modifier.width(62.dp).height(40.dp),
-                                                    singleLine = true,
-                                                    textStyle = MaterialTheme.typography.labelSmall,
-                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                                    enabled = !selectedLayer.locked
-                                                )
-                                                Text("%", color = MutedText, style = MaterialTheme.typography.labelSmall)
-                                            }
-
-                                        }
+                                        
                                     }
                                 }
                             }
