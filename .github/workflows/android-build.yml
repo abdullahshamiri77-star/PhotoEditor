@@ -2,7 +2,9 @@ name: Android build
 
 on:
   push:
-    branches: [ "main" ]
+    branches:
+      - "main"
+      - "feat/floating-workspace-image-documents-2026-11-26"
   pull_request:
     types: [ opened, synchronize, reopened, ready_for_review ]
   workflow_dispatch:
