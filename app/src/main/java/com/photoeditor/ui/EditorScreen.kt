@@ -99,6 +99,8 @@ fun EditorScreen(
     onToggleLayerLock: (String, Boolean) -> Unit,
     onLayerOpacityChange: (String, Float) -> Unit,
     onLayerOpacityFinish: () -> Unit,
+    onLayerOrderMoveStart: () -> Unit,
+    onLayerOrderMoveFinish: () -> Unit,
     onMoveLayer: (String, Int) -> Unit,
     onDeleteLayer: (String) -> Unit
 ) {
@@ -479,22 +481,38 @@ fun EditorScreen(
                                                     TextButton(onClick = { onDeleteLayer(layer.id) }, modifier = Modifier.size(24.dp), contentPadding = PaddingValues(0.dp)) { Text("×", color = Color(0xFFFF8585), style = MaterialTheme.typography.labelSmall) }
                                                     Box(
                                                         Modifier.width(22.dp).fillMaxHeight()
-                                                            .pointerInput(layer.id, layers.size) {
+                                                            .pointerInput(layer.id, layers) {
                                                                 var accumulated = 0f
+                                                                var visualIndex = layers.asReversed().indexOfFirst { it.id == layer.id }
                                                                 val step = 52.dp.toPx()
                                                                 detectDragGestures(
-                                                                    onDragStart = { onSelectLayer(layer.id) },
-                                                                    onDragEnd = { accumulated = 0f },
-                                                                    onDragCancel = { accumulated = 0f }
+                                                                    onDragStart = {
+                                                                        visualIndex = layers.asReversed().indexOfFirst { it.id == layer.id }
+                                                                        accumulated = 0f
+                                                                        onSelectLayer(layer.id)
+                                                                        onLayerOrderMoveStart()
+                                                                    },
+                                                                    onDragEnd = {
+                                                                        accumulated = 0f
+                                                                        onLayerOrderMoveFinish()
+                                                                    },
+                                                                    onDragCancel = {
+                                                                        accumulated = 0f
+                                                                        onLayerOrderMoveFinish()
+                                                                    }
                                                                 ) { change, delta ->
                                                                     change.consume()
                                                                     accumulated += delta.y
-                                                                    while (accumulated <= -step) {
-                                                                        onMoveLayer(layer.id, 1)
+                                                                    // The list is displayed top-to-bottom while the document stores
+                                                                    // layers bottom-to-top. Move the dragged row into each crossed slot.
+                                                                    while (accumulated <= -step && visualIndex > 0) {
+                                                                        visualIndex -= 1
+                                                                        onMoveLayer(layer.id, layers.size - 1 - visualIndex)
                                                                         accumulated += step
                                                                     }
-                                                                    while (accumulated >= step) {
-                                                                        onMoveLayer(layer.id, -1)
+                                                                    while (accumulated >= step && visualIndex < layers.lastIndex) {
+                                                                        visualIndex += 1
+                                                                        onMoveLayer(layer.id, layers.size - 1 - visualIndex)
                                                                         accumulated -= step
                                                                     }
                                                                 }
