@@ -566,15 +566,19 @@ private fun PhotoEditorApp() {
             }
         },
         onLayerOpacityFinish = { opacityAdjustmentLayerId = null },
-        onMoveLayer = { id, direction ->
+        onLayerOrderMoveStart = {
+            finishAdjustment()
+            session?.let { recordHistory(it) }
+        },
+        onLayerOrderMoveFinish = {
+            status = msg("تم تحديث ترتيب الطبقات", "Layer order updated")
+        },
+        onMoveLayer = { id, targetIndex ->
             val active = session
             if (active != null) {
-                val index = active.document.layers.indexOfFirst { it.id == id }
-                val target = index + direction
-                if (index >= 0 && target in active.document.layers.indices) {
-                    recordHistory(active)
-                    updateLayer(id) { it.moveLayer(index, target) }
-                    status = msg("تم تغيير ترتيب الطبقة", "Layer order updated")
+                val fromIndex = active.document.layers.indexOfFirst { it.id == id }
+                if (fromIndex >= 0 && targetIndex in active.document.layers.indices && fromIndex != targetIndex) {
+                    updateLayer(id) { it.moveLayer(fromIndex, targetIndex) }
                 }
             }
         },
