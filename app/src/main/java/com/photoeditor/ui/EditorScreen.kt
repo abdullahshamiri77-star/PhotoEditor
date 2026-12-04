@@ -126,6 +126,7 @@ fun EditorScreen(
     var documentError by remember { mutableStateOf<String?>(null) }
     var viewport by remember { mutableStateOf(CanvasViewport()) }
     val latestViewport by rememberUpdatedState(viewport)
+    val latestLayers by rememberUpdatedState(layers)
 
     LaunchedEffect(bitmap?.width, bitmap?.height) {
         viewport = CanvasViewport()
@@ -481,9 +482,9 @@ fun EditorScreen(
                                                     TextButton(onClick = { onDeleteLayer(layer.id) }, modifier = Modifier.size(24.dp), contentPadding = PaddingValues(0.dp)) { Text("×", color = Color(0xFFFF8585), style = MaterialTheme.typography.labelSmall) }
                                                     Box(
                                                         Modifier.width(22.dp).fillMaxHeight()
-                                                            .pointerInput(layer.id, layers) {
+                                                            .pointerInput(layer.id, layers.size) {
                                                                 var accumulated = 0f
-                                                                var visualIndex = layers.asReversed().indexOfFirst { it.id == layer.id }
+                                                                var visualIndex = latestLayers.asReversed().indexOfFirst { it.id == layer.id }
                                                                 val step = 52.dp.toPx()
                                                                 detectDragGestures(
                                                                     onDragStart = {
@@ -510,7 +511,7 @@ fun EditorScreen(
                                                                         onMoveLayer(layer.id, layers.size - 1 - visualIndex)
                                                                         accumulated += step
                                                                     }
-                                                                    while (accumulated >= step && visualIndex < layers.lastIndex) {
+                                                                    while (accumulated >= step && visualIndex < latestLayers.lastIndex) {
                                                                         visualIndex += 1
                                                                         onMoveLayer(layer.id, layers.size - 1 - visualIndex)
                                                                         accumulated -= step
