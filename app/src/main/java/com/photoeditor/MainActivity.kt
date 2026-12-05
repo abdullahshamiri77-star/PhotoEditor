@@ -1,7 +1,6 @@
 package com.photoeditor
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -11,12 +10,18 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.*
 import com.photoeditor.data.ImageExporter
 import com.photoeditor.engine.BitmapEffects
-import com.photoeditor.engine.EditorHistory
-import com.photoeditor.engine.document.EditorDocument
-import com.photoeditor.engine.document.EditorLayer
-import com.photoeditor.engine.document.LayerKind
-import java.util.UUID
+import com.photoeditor.engine.document.BitmapLayerCompositor
+import com.photoeditor.engine.document.BitmapOwnership
+import com.photoeditor.engine.document.DocumentManager
+import com.photoeditor.engine.document.DocumentSpec
+import com.photoeditor.engine.document.EditorSession
+import com.photoeditor.engine.document.EditorSessionHistory
+import com.photoeditor.engine.document.LayerTransform
+import com.photoeditor.engine.canvas.LayerHitTester
+import com.photoeditor.engine.document.ImageBitmapDecoder
 import com.photoeditor.ui.EditorScreen
+import java.util.UUID
+import kotlin.math.min
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -39,116 +44,376 @@ private fun PhotoEditorApp() {
     }
     fun msg(ar: String, en: String) = if (isArabic) ar else en
 
-    var currentBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var document by remember { mutableStateOf<EditorDocument?>(null) }
-    var importedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var session by remember { mutableStateOf<EditorSession?>(null) }
+    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var imageDocumentPreview by remember { mutableStateOf<Bitmap?>(null) }
+    var imageDocumentOriginal by remember { mutableStateOf<Bitmap?>(null) }
+    var originalBitmaps by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
     var adjustmentBase by remember { mutableStateOf<Bitmap?>(null) }
+    var adjustmentLayerId by remember { mutableStateOf<String?>(null) }
     var brightness by remember { mutableFloatStateOf(0f) }
     var contrast by remember { mutableFloatStateOf(1f) }
     var saturation by remember { mutableFloatStateOf(1f) }
     var status by remember { mutableStateOf(msg("افتح صورة للبدء في التحرير", "Open an image to start editing")) }
-    val history = remember { EditorHistory(20) }
+    val history = remember { EditorSessionHistory(12) }
     var adjustmentInProgress by remember { mutableStateOf(false) }
+    var opacityAdjustmentLayerId by remember { mutableStateOf<String?>(null) }
+    var layerMoveHistoryLayerId by remember { mutableStateOf<String?>(null) }
 
-    fun finishAdjustment() {
-        adjustmentInProgress = false
-        adjustmentBase = null
-        brightness = 0f
-        contrast = 1f
-        saturation = 1f
-    }
+    // Keep disposal attached to the latest Compose state, not the values
+    // captured when this screen was first composed.
+    val latestOwnedBitmaps by rememberUpdatedState(
+        buildList {
+            addAll(session?.bitmapLayers?.values.orEmpty())
+            addAll(originalBitmaps.values)
+            adjustmentBase?.let(::add)
+            imageDocumentPreview?.let(::add)
+            imageDocumentOriginal?.let(::add)
+        }
+    )
 
-    fun beginAdjustment() {
-        if (!adjustmentInProgress) {
-            val bitmap = currentBitmap ?: return
-            history.record(bitmap)
-            adjustmentBase = bitmap
-            adjustmentInProgress = true
+    DisposableEffect(history) {
+        onDispose {
+            history.clear()
+            BitmapOwnership.releaseUnretained(latestOwnedBitmaps, emptyList()) { bitmap ->
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
         }
     }
 
+    // Each preview is a separately allocated flattened bitmap.
+    DisposableEffect(previewBitmap) {
+        val ownedPreview = previewBitmap
+        onDispose {
+            if (ownedPreview != null && !ownedPreview.isRecycled) {
+                ownedPreview.recycle()
+            }
+        }
+    }
+
+    fun recordHistory(active: EditorSession): Boolean {
+        val recorded = history.record(active)
+        if (!recorded) {
+            // Do not keep older snapshots across an unrecorded edit: doing so
+            // would make the next Undo jump over a state the user cannot restore.
+            history.clear()
+            status = msg(
+                "تم تنفيذ العملية، لكن لا يمكن حفظ لقطة تراجع لهذه الصورة؛ مُسح السجل القديم لمنع تراجع غير صحيح",
+                "Edit applied, but this image cannot be snapshotted; older history was cleared to prevent an incorrect undo"
+            )
+        }
+        return recorded
+    }
+
+    fun renderSession(next: EditorSession?): Boolean {
+        val previous = session
+        val nextPreview = try {
+            next?.let { BitmapLayerCompositor.render(it.document, it.bitmapLayers) }
+        } catch (_: OutOfMemoryError) {
+            status = msg(
+                "لا توجد ذاكرة كافية لتحديث معاينة الطبقات",
+                "Not enough memory to refresh the layer preview"
+            )
+            null
+        } catch (error: Exception) {
+            status = msg(
+                "تعذر تركيب الطبقات: ${error.localizedMessage ?: "خطأ"}",
+                "Could not composite layers: ${error.localizedMessage ?: "Error"}"
+            )
+            null
+        }
+
+        // Rendering is transactional: do not replace the working session with a
+        // state whose preview failed. Dispose only payloads unique to the failed
+        // candidate, preserving bitmaps shared with the current session/originals.
+        if (next != null && nextPreview == null) {
+            BitmapOwnership.releaseUnretained(
+                previous = next.bitmapLayers.values,
+                retained = buildList {
+                    addAll(previous?.bitmapLayers?.values.orEmpty())
+                    addAll(originalBitmaps.values)
+                    adjustmentBase?.let(::add)
+                    imageDocumentPreview?.let(::add)
+                    imageDocumentOriginal?.let(::add)
+                }
+            ) { bitmap ->
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+            return false
+        }
+
+        session = next
+        previewBitmap = nextPreview
+
+        // Session snapshots in history are deep copies. Reclaim only payloads
+        // that are no longer referenced by the next session, originals, or an
+        // in-progress adjustment's immutable base image.
+        if (previous != null) {
+            BitmapOwnership.releaseUnretained(
+                previous = previous.bitmapLayers.values,
+                retained = buildList {
+                    addAll(next?.bitmapLayers?.values.orEmpty())
+                    addAll(originalBitmaps.values)
+                    adjustmentBase?.let(::add)
+                }
+            ) { bitmap ->
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+        }
+        return true
+    }
+
+    fun finishAdjustment() {
+        val base = adjustmentBase
+        adjustmentInProgress = false
+        adjustmentBase = null
+        adjustmentLayerId = null
+        brightness = 0f
+        contrast = 1f
+        saturation = 1f
+        if (base != null) {
+            val stillInSession = session?.bitmapLayers?.values?.any { it === base } == true
+            val retainedAsOriginal = originalBitmaps.values.any { it === base }
+            if (!stillInSession && !retainedAsOriginal && !base.isRecycled) {
+                base.recycle()
+            }
+        }
+    }
+
+    fun beginAdjustment() {
+        if (adjustmentInProgress) return
+        val active = session ?: return
+        val layerId = active.document.selectedLayerId ?: run {
+            status = msg("حدد طبقة صورة أولاً", "Select an image layer first")
+            return
+        }
+        val selectedLayer = active.document.layers.firstOrNull { it.id == layerId } ?: run {
+            status = msg("الطبقة المحددة غير موجودة", "Selected layer no longer exists")
+            return
+        }
+        if (selectedLayer.locked) {
+            status = msg("الطبقة مقفلة؛ أزل القفل قبل التعديل", "Layer is locked; unlock it before editing")
+            return
+        }
+        val bitmap = active.bitmapLayers[layerId] ?: run {
+            status = msg("هذه الطبقة لا تحتوي على صورة قابلة للتعديل", "This layer has no editable bitmap")
+            return
+        }
+        recordHistory(active)
+        adjustmentBase = bitmap
+        adjustmentLayerId = layerId
+        adjustmentInProgress = true
+    }
+
     fun updateAdjustment() {
-        val base = adjustmentBase ?: currentBitmap ?: return
-        currentBitmap = BitmapEffects.adjust(base, brightness, contrast, saturation)
-        status = msg("معاينة التعديلات", "Previewing adjustments")
+        val active = session ?: return
+        val layerId = adjustmentLayerId ?: active.document.selectedLayerId ?: return
+        val layer = active.document.layers.firstOrNull { it.id == layerId } ?: return
+        if (layer.locked) {
+            status = msg("الطبقة مقفلة؛ أُلغي التعديل", "Layer is locked; adjustment cancelled")
+            finishAdjustment()
+            return
+        }
+        val base = adjustmentBase ?: active.bitmapLayers[layerId] ?: return
+        val adjusted = try {
+            BitmapEffects.adjust(base, brightness, contrast, saturation)
+        } catch (_: OutOfMemoryError) {
+            status = msg("لا توجد ذاكرة كافية لمعاينة التعديلات", "Not enough memory to preview adjustments")
+            return
+        } catch (error: Exception) {
+            status = msg(
+                "فشل تعديل الصورة: ${error.localizedMessage ?: "خطأ"}",
+            "Adjustment failed: ${error.localizedMessage ?: "Error"}"
+            )
+            return
+        }
+        if (renderSession(active.replaceBitmapPayload(layerId, adjusted))) {
+            status = msg("معاينة تعديلات الطبقة المحددة", "Previewing selected-layer adjustments")
+        }
+    }
+
+    fun closeImageDocument() {
+        imageDocumentPreview?.let { if (!it.isRecycled) it.recycle() }
+        imageDocumentOriginal?.let { if (!it.isRecycled) it.recycle() }
+        imageDocumentPreview = null
+        imageDocumentOriginal = null
+    }
+
+    fun addImageDocumentToCanvas() {
+        val imported = imageDocumentPreview ?: return
+        val original = imageDocumentOriginal ?: return
+        val active = session
+        val layerId = UUID.randomUUID().toString()
+        val next = if (active == null) {
+            EditorSession.fromBitmap(imported, name = "Background", id = layerId)
+        } else {
+            val scale = min(1f, min(
+                active.document.width.toFloat() / imported.width,
+                active.document.height.toFloat() / imported.height
+            ))
+            val x = (active.document.width - imported.width * scale) / 2f
+            val y = (active.document.height - imported.height * scale) / 2f
+            active.addBitmapLayer(
+                bitmap = imported,
+                name = "Image ${active.document.layers.size + 1}",
+                id = layerId,
+                transform = LayerTransform(x = x, y = y, scaleX = scale, scaleY = scale)
+            )
+        }
+        if (active == null) history.clear() else recordHistory(active)
+        finishAdjustment()
+        val oldOriginals = originalBitmaps
+        originalBitmaps = oldOriginals + (layerId to original)
+        if (renderSession(next)) {
+            imageDocumentPreview = null
+            imageDocumentOriginal = null
+            status = msg("أضيفت الصورة من نافذتها المستقلة إلى مساحة التصميم", "Image added from its separate document window to the design canvas")
+        } else {
+            originalBitmaps = oldOriginals
+        }
     }
 
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) {
+            var decoded: Bitmap? = null
+            var originalCopy: Bitmap? = null
+            var transferred = false
             try {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val decoded = BitmapFactory.decodeStream(stream)
-                    if (decoded != null) {
-                        val safeBitmap = decoded.copy(Bitmap.Config.ARGB_8888, false)
-                        importedBitmap = safeBitmap.copy(Bitmap.Config.ARGB_8888, false)
-                        currentBitmap = safeBitmap
-                        document = EditorDocument(safeBitmap.width, safeBitmap.height).addLayer(
-                            EditorLayer(UUID.randomUUID().toString(), msg("الصورة الأصلية", "Original image"), LayerKind.BITMAP)
-                        )
-                        history.clear()
-                        finishAdjustment()
-                        status = msg("تم فتح الصورة بنجاح", "Image opened successfully")
-                    } else {
-                        status = msg("تعذر قراءة الصورة المختارة", "Could not read the selected image")
-                    }
+                decoded = ImageBitmapDecoder.decode(context.contentResolver, uri)
+                val safeBitmap = decoded
+                if (safeBitmap == null) {
+                    status = msg("تعذر قراءة الصورة أو أن أبعادها غير صالحة", "Could not decode the selected image or its dimensions are invalid")
+                } else {
+                    originalCopy = safeBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                        ?: error("Could not create the original-image snapshot")
+                    closeImageDocument()
+                    imageDocumentPreview = safeBitmap
+                    imageDocumentOriginal = originalCopy
+                    originalCopy = null
+                    transferred = true
+                    status = msg("فُتحت الصورة في نافذة مستند مستقلة؛ أضفها إلى مساحة التصميم عند الحاجة", "Image opened in a separate document window; add it to the design when ready")
                 }
+            } catch (_: OutOfMemoryError) {
+                status = msg("لا توجد ذاكرة كافية لفتح الصورة؛ جرّب صورة أصغر", "Not enough memory to open this image; try a smaller image")
             } catch (error: Exception) {
-                status = msg(
-                    "تعذر فتح الصورة: ${error.localizedMessage ?: "خطأ غير معروف"}",
-                    "Could not open image: ${error.localizedMessage ?: "Unknown error"}"
-                )
+                status = msg("تعذر فتح الصورة: ${error.localizedMessage ?: "خطأ غير معروف"}", "Could not open image: ${error.localizedMessage ?: "Unknown error"}")
+            } finally {
+                originalCopy?.let { if (!it.isRecycled) it.recycle() }
+                if (!transferred) decoded?.let { if (!it.isRecycled) it.recycle() }
             }
         }
     }
 
-    fun applyEffect(effect: () -> Bitmap) {
+    fun applyEffect(effect: (Bitmap) -> Bitmap) {
         finishAdjustment()
-        val source = currentBitmap ?: run {
+        val active = session ?: run {
             status = msg("افتح صورة أولاً", "Open an image first")
             return
         }
-        history.record(source)
-        currentBitmap = effect()
-        status = msg("تم تطبيق التأثير", "Effect applied")
+        val layerId = active.document.selectedLayerId ?: run {
+            status = msg("حدد طبقة صورة أولاً", "Select an image layer first")
+            return
+        }
+        val layer = active.document.layers.firstOrNull { it.id == layerId } ?: return
+        if (layer.locked) {
+            status = msg("الطبقة مقفلة؛ أزل القفل قبل تطبيق التأثير", "Layer is locked; unlock it before applying effects")
+            return
+        }
+        val source = active.bitmapLayers[layerId] ?: run {
+            status = msg("الطبقة المحددة ليست طبقة صورة قابلة للتأثير", "Selected layer is not an editable image layer")
+            return
+        }
+
+        // Generate the candidate before recording history; failed effects must not
+        // create a phantom undo entry or disturb the current session.
+        val effected = try {
+            effect(source)
+        } catch (_: OutOfMemoryError) {
+            status = msg("لا توجد ذاكرة كافية لتنفيذ التأثير", "Not enough memory to apply the effect")
+            return
+        } catch (error: Exception) {
+            status = msg(
+                "فشل التأثير: ${error.localizedMessage ?: "خطأ"}",
+                "Effect failed: ${error.localizedMessage ?: "Error"}"
+            )
+            return
+        }
+        if (effected === source || effected.isRecycled) {
+            status = msg("أعاد التأثير صورة غير صالحة", "Effect returned an invalid bitmap")
+            return
+        }
+
+        recordHistory(active)
+        if (renderSession(active.replaceBitmapPayload(layerId, effected))) {
+            status = msg("تم تطبيق التأثير على الطبقة المحددة", "Effect applied to selected layer")
+        }
     }
 
     fun undo() {
         finishAdjustment()
-        val source = currentBitmap ?: return
-        val previous = history.undo(source)
+        val active = session ?: return
+        val previous = history.undo(active)
         if (previous != null) {
-            currentBitmap = previous
-            status = msg("تم التراجع", "Undo completed")
+            renderSession(previous)
+            status = if (history.lastTransitionSkipped) {
+                msg("تم التراجع، لكن تعذر الاحتفاظ بنسخة للإعادة بسبب حد الذاكرة؛ مُسح سجل الإعادة", "Undo completed, but redo could not be retained within the memory budget; redo history was cleared")
+            } else msg("تم التراجع", "Undo completed")
         }
     }
 
     fun redo() {
         finishAdjustment()
-        val source = currentBitmap ?: return
-        val next = history.redo(source)
+        val active = session ?: return
+        val next = history.redo(active)
         if (next != null) {
-            currentBitmap = next
-            status = msg("تمت إعادة العملية", "Redo completed")
+            renderSession(next)
+            status = if (history.lastTransitionSkipped) {
+                msg("تمت الإعادة، لكن تعذر الاحتفاظ بنسخة للتراجع بسبب حد الذاكرة؛ مُسح سجل التراجع", "Redo completed, but undo could not be retained within the memory budget; undo history was cleared")
+            } else msg("تمت إعادة العملية", "Redo completed")
         }
     }
 
     fun resetImage() {
         finishAdjustment()
-        val source = currentBitmap ?: return
-        val original = importedBitmap ?: return
-        history.record(source)
-        currentBitmap = original.copy(Bitmap.Config.ARGB_8888, false)
-        status = msg("تمت استعادة الصورة الأصلية", "Original image restored")
+        val active = session ?: return
+        val layerId = active.document.selectedLayerId ?: return
+        val original = originalBitmaps[layerId] ?: return
+        val restored = try {
+            original.copy(Bitmap.Config.ARGB_8888, false)
+        } catch (_: OutOfMemoryError) {
+            null
+        } ?: run {
+            status = msg("لا توجد ذاكرة كافية لاستعادة الصورة الأصلية", "Not enough memory to restore the original image")
+            return
+        }
+        recordHistory(active)
+        if (renderSession(active.replaceBitmapPayload(layerId, restored))) {
+            status = msg("تمت استعادة الصورة الأصلية للطبقة", "Selected layer restored to its original image")
+        }
     }
 
+    fun updateLayer(id: String, change: (com.photoeditor.engine.document.EditorDocument) -> com.photoeditor.engine.document.EditorDocument) {
+        val active = session ?: return
+        renderSession(active.updateDocument(change))
+    }
+
+    val selectedLayerForEditing = session?.document?.let { document ->
+        document.layers.firstOrNull { it.id == document.selectedLayerId }
+    }
+    val canAdjustSelectedLayer = selectedLayerForEditing?.let { layer ->
+        layer.kind == com.photoeditor.engine.document.LayerKind.BITMAP &&
+            !layer.locked &&
+            session?.bitmapLayers?.containsKey(layer.id) == true
+    } == true
+
     EditorScreen(
-        bitmap = currentBitmap,
-        layers = document?.layers ?: emptyList(),
-        selectedLayerId = document?.selectedLayerId,
-        onSelectLayer = { id -> document = document?.selectLayer(id) },
-        onSetLayerVisibility = { id, visible -> document = document?.setLayerVisibility(id, visible) },
+        bitmap = previewBitmap,
+        imageDocumentPreview = imageDocumentPreview,
+        onAddImageDocumentToCanvas = { addImageDocumentToCanvas() },
+        onCloseImageDocument = { closeImageDocument() },
+        canAdjustSelectedLayer = canAdjustSelectedLayer,
         status = status,
         canUndo = history.canUndo,
         canRedo = history.canRedo,
@@ -156,29 +421,178 @@ private fun PhotoEditorApp() {
         contrast = contrast,
         saturation = saturation,
         isArabic = isArabic,
+        layers = session?.document?.layers.orEmpty(),
+        selectedLayerId = session?.document?.selectedLayerId,
+        canMoveSelectedLayer = canAdjustSelectedLayer,
+        selectedLayerBitmapSize = session?.document?.selectedLayerId?.let { id ->
+            session?.bitmapLayers?.get(id)?.let { it.width to it.height }
+        },
+        onLayerMoveStart = { id ->
+            val active = session
+            val layer = active?.document?.layers?.firstOrNull { it.id == id }
+            if (active != null && layer != null && !layer.locked && active.bitmapLayers.containsKey(id)) {
+                finishAdjustment()
+                recordHistory(active)
+                layerMoveHistoryLayerId = id
+            }
+        },
+        onLayerMoveBy = { id, deltaX, deltaY ->
+            val active = session
+            if (active != null && layerMoveHistoryLayerId == id) {
+                val layer = active.document.layers.firstOrNull { it.id == id }
+                if (layer != null && !layer.locked) {
+                    updateLayer(id) { document ->
+                        document.updateLayer(id) { current ->
+                            current.copy(transform = current.transform.copy(
+                                x = current.transform.x + deltaX,
+                                y = current.transform.y + deltaY
+                            ))
+                        }
+                    }
+                }
+            }
+        },
+        onLayerMoveFinish = {
+            layerMoveHistoryLayerId = null
+            status = msg("تم تحريك الطبقة المحددة", "Selected layer moved")
+        },
+        onLayerTransformStart = { id ->
+            if (layerMoveHistoryLayerId != id) {
+                val active = session
+                val layer = active?.document?.layers?.firstOrNull { it.id == id }
+                if (active != null && layer != null && !layer.locked && active.bitmapLayers.containsKey(id)) {
+                    finishAdjustment()
+                    recordHistory(active)
+                    layerMoveHistoryLayerId = id
+                }
+            }
+        },
+        onLayerTransformChange = { id, transform ->
+            val active = session
+            if (active != null && layerMoveHistoryLayerId == id) {
+                updateLayer(id) { document ->
+                    document.updateLayer(id) { current -> current.copy(transform = transform) }
+                }
+            }
+        },
+        onLayerTransformFinish = { layerMoveHistoryLayerId = null },
+        onCanvasSelectLayer = { x, y ->
+            val active = session
+            if (active != null) {
+                val sizes = active.bitmapLayers.mapValues { (_, layerBitmap) ->
+                    layerBitmap.width to layerBitmap.height
+                }
+                val hitId = LayerHitTester.findTopmost(active.document, sizes, x, y)
+                if (hitId != null && hitId != active.document.selectedLayerId) {
+                    finishAdjustment()
+                    updateLayer(hitId) { it.selectLayer(hitId) }
+                    status = msg("تم تحديد الطبقة من مساحة العمل", "Layer selected from canvas")
+                }
+                hitId
+            } else null
+        },
         onToggleLanguage = { isArabic = !isArabic },
         onOpen = { imagePicker.launch("image/*") },
+        onCreateDocument = { spec ->
+            finishAdjustment()
+            history.clear()
+            opacityAdjustmentLayerId = null
+            val oldOriginals = originalBitmaps.values.toList()
+            originalBitmaps = emptyMap()
+            renderSession(DocumentManager.create(spec))
+            BitmapOwnership.releaseUnretained(oldOriginals, emptyList()) { bitmap ->
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+            status = msg("تم إنشاء مستند جديد بنجاح", "New document created successfully")
+        },
         onSave = {
             finishAdjustment()
-            val bitmap = currentBitmap
-            if (bitmap != null && document?.layers?.firstOrNull()?.visible != false) {
+            val bitmap = previewBitmap
+            if (bitmap != null) {
                 val result = ImageExporter.savePng(context, bitmap)
                 status = result.getOrElse {
                     msg("فشل الحفظ: ${it.localizedMessage ?: "خطأ"}", "Save failed: ${it.localizedMessage ?: "Error"}")
                 }
-            } else if (bitmap != null) {
-                status = msg("أظهر طبقة الصورة قبل التصدير", "Show the image layer before exporting")
             }
         },
         onUndo = { undo() },
         onRedo = { redo() },
         onReset = { resetImage() },
-        onGrayscale = { applyEffect { BitmapEffects.grayscale(currentBitmap!!) } },
-        onRotate = { applyEffect { BitmapEffects.rotate(currentBitmap!!, 90f) } },
+        onGrayscale = { applyEffect { BitmapEffects.grayscale(it) } },
+        onRotate = { applyEffect { BitmapEffects.rotate(it, 90f) } },
         onBrightnessChange = { brightness = it; updateAdjustment() },
         onContrastChange = { contrast = it; updateAdjustment() },
         onSaturationChange = { saturation = it; updateAdjustment() },
         onAdjustmentStart = { beginAdjustment() },
-        onAdjustmentFinish = { finishAdjustment(); status = msg("تم تثبيت التعديلات", "Adjustments committed") }
+        onAdjustmentFinish = { finishAdjustment(); status = msg("تم تثبيت التعديلات", "Adjustments committed") },
+        onSelectLayer = { id ->
+            finishAdjustment()
+            updateLayer(id) { it.selectLayer(id) }
+        },
+        onToggleLayerVisibility = { id, visible ->
+            recordHistory(session ?: return@EditorScreen)
+            updateLayer(id) { it.setLayerVisibility(id, visible) }
+            status = msg("تم تحديث ظهور الطبقة", "Layer visibility updated")
+        },
+        onToggleLayerLock = { id, locked ->
+            val active = session ?: return@EditorScreen
+            finishAdjustment()
+            recordHistory(active)
+            updateLayer(id) { it.setLayerLocked(id, locked) }
+            status = if (locked) {
+                msg("تم قفل الطبقة؛ لن تقبل تعديلات الصورة", "Layer locked; image edits are disabled")
+            } else {
+                msg("تم فتح قفل الطبقة", "Layer unlocked")
+            }
+        },
+        onLayerOpacityChange = { id, opacity ->
+            if (!adjustmentInProgress) {
+                val active = session
+                val target = active?.document?.layers?.firstOrNull { it.id == id }
+                when {
+                    active == null || target == null -> Unit
+                    target.locked -> {
+                        opacityAdjustmentLayerId = null
+                        status = msg("الطبقة مقفلة؛ أزل القفل قبل تغيير العتامة", "Layer is locked; unlock it before changing opacity")
+                    }
+                    else -> {
+                        if (opacityAdjustmentLayerId != id) {
+                            recordHistory(active)
+                            opacityAdjustmentLayerId = id
+                        }
+                        updateLayer(id) { it.setLayerOpacity(id, opacity) }
+                    }
+                }
+            }
+        },
+        onLayerOpacityFinish = { opacityAdjustmentLayerId = null },
+        onLayerOrderMoveStart = {
+            finishAdjustment()
+            session?.let { recordHistory(it) }
+        },
+        onLayerOrderMoveFinish = {
+            status = msg("تم تحديث ترتيب الطبقات", "Layer order updated")
+        },
+        onMoveLayer = { id, targetIndex ->
+            val active = session
+            if (active != null) {
+                val fromIndex = active.document.layers.indexOfFirst { it.id == id }
+                if (fromIndex >= 0 && targetIndex in active.document.layers.indices && fromIndex != targetIndex) {
+                    updateLayer(id) { it.moveLayer(fromIndex, targetIndex) }
+                }
+            }
+        },
+        onDeleteLayer = { id ->
+            val active = session
+            if (active != null) {
+                recordHistory(active)
+                finishAdjustment()
+                renderSession(active.removeLayer(id))
+                val removedOriginal = originalBitmaps[id]
+                originalBitmaps = originalBitmaps - id
+                if (removedOriginal != null && !removedOriginal.isRecycled) removedOriginal.recycle()
+                status = msg("تم حذف الطبقة", "Layer deleted")
+            }
+        }
     )
 }
