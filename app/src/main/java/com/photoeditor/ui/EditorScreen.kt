@@ -438,7 +438,7 @@ fun EditorScreen(
                                                 val selected = layer.id == selectedLayerId
                                                 Row(
                                                     Modifier.fillMaxWidth()
-                                                        .height(52.dp)
+                                                        .height(44.dp)
                                                         .combinedClickable(
                                                             onClick = { onSelectLayer(layer.id) },
                                                             onDoubleClick = {
@@ -446,40 +446,6 @@ fun EditorScreen(
                                                                 transformControlsLayerId = if (transformControlsLayerId == layer.id) null else layer.id
                                                             }
                                                         )
-                                                        .pointerInput(layer.id, layers.size) {
-                                                            var accumulated = 0f
-                                                            var visualIndex = latestLayers.asReversed().indexOfFirst { it.id == layer.id }
-                                                            val step = 52.dp.toPx()
-                                                            detectDragGesturesAfterLongPress(
-                                                                onDragStart = {
-                                                                    visualIndex = latestLayers.asReversed().indexOfFirst { it.id == layer.id }
-                                                                    accumulated = 0f
-                                                                    onSelectLayer(layer.id)
-                                                                    onLayerOrderMoveStart()
-                                                                },
-                                                                onDragEnd = {
-                                                                    accumulated = 0f
-                                                                    onLayerOrderMoveFinish()
-                                                                },
-                                                                onDragCancel = {
-                                                                    accumulated = 0f
-                                                                    onLayerOrderMoveFinish()
-                                                                }
-                                                            ) { change, delta ->
-                                                                change.consume()
-                                                                accumulated += delta.y
-                                                                while (accumulated <= -step && visualIndex > 0) {
-                                                                    visualIndex -= 1
-                                                                    onMoveLayer(layer.id, latestLayers.size - 1 - visualIndex)
-                                                                    accumulated += step
-                                                                }
-                                                                while (accumulated >= step && visualIndex < latestLayers.lastIndex) {
-                                                                    visualIndex += 1
-                                                                    onMoveLayer(layer.id, latestLayers.size - 1 - visualIndex)
-                                                                    accumulated -= step
-                                                                }
-                                                            }
-                                                        }
                                                         .background(if (selected) Color(0xFF303D4C) else Color(0xFF202329), RoundedCornerShape(3.dp))
                                                         .border(1.dp, if (selected) Color(0xFF4DA5F5) else Color(0xFF343941), RoundedCornerShape(3.dp))
                                                         .padding(horizontal = 3.dp),
@@ -487,30 +453,13 @@ fun EditorScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                                                 ) {
                                                     Box(
-                                                        Modifier.size(24.dp).background(Color(0xFF16191E), RoundedCornerShape(2.dp))
+                                                        Modifier.size(32.dp).background(Color(0xFF16191E), RoundedCornerShape(2.dp))
                                                             .border(1.dp, Color(0xFF454B56), RoundedCornerShape(2.dp)),
                                                         contentAlignment = Alignment.Center
                                                     ) { Text("▧", color = if (selected) Color(0xFF8BC5FF) else MutedText, style = MaterialTheme.typography.labelSmall) }
                                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
                                                         Text(layer.name, color = if (selected) Color(0xFF9BD0FF) else MainText, maxLines = 1, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, style = MaterialTheme.typography.labelSmall)
-                                                        var layerOpacityText by remember(layer.id, layer.opacity) { mutableStateOf((layer.opacity * 100).toInt().toString()) }
-                                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                            Text(label("عتمة", "Opacity"), color = MutedText, style = MaterialTheme.typography.labelSmall)
-                                                            OutlinedTextField(
-                                                                value = layerOpacityText,
-                                                                onValueChange = { input ->
-                                                                    layerOpacityText = input.filter { it.isDigit() }.take(3)
-                                                                    val percent = layerOpacityText.toIntOrNull()
-                                                                    if (percent != null && percent in 0..100) onLayerOpacityChange(layer.id, percent / 100f)
-                                                                },
-                                                                modifier = Modifier.width(48.dp).height(30.dp),
-                                                                singleLine = true,
-                                                                textStyle = MaterialTheme.typography.labelSmall,
-                                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                                                enabled = !layer.locked
-                                                            )
-                                                            Text("%", color = MutedText, style = MaterialTheme.typography.labelSmall)
-                                                        }
+                                                        Text("${(layer.opacity * 100).toInt()}%", color = if (selected) Color(0xFF8FC5FF) else MutedText, style = MaterialTheme.typography.labelSmall)
                                                     }
                                                     TextButton(onClick = { onToggleLayerVisibility(layer.id, !layer.visible) }, modifier = Modifier.size(26.dp), contentPadding = PaddingValues(0.dp)) { Text(if (layer.visible) "●" else "○", color = MutedText, style = MaterialTheme.typography.labelSmall) }
                                                     TextButton(onClick = { onToggleLayerLock(layer.id, !layer.locked) }, modifier = Modifier.size(26.dp), contentPadding = PaddingValues(0.dp)) { Text(if (layer.locked) "🔒" else "◇", color = if (layer.locked) Color(0xFFFFC66D) else MutedText, style = MaterialTheme.typography.labelSmall) }
@@ -520,8 +469,8 @@ fun EditorScreen(
                                                             .pointerInput(layer.id, layers.size) {
                                                                 var accumulated = 0f
                                                                 var visualIndex = latestLayers.asReversed().indexOfFirst { it.id == layer.id }
-                                                                val step = 52.dp.toPx()
-                                                                detectDragGestures(
+                                                                val step = 44.dp.toPx()
+                                                                detectDragGesturesAfterLongPress(
                                                                     onDragStart = {
                                                                         visualIndex = layers.asReversed().indexOfFirst { it.id == layer.id }
                                                                         accumulated = 0f
@@ -559,6 +508,16 @@ fun EditorScreen(
                                             }
                                         } // close layer list Column
                                         val selectedLayer = layers.firstOrNull { it.id == selectedLayerId }
+                                        if (selectedLayer != null) {
+                                            Text(label("العتامة", "Opacity") + ": ${(selectedLayer.opacity * 100).toInt()}%", color = MutedText, style = MaterialTheme.typography.labelSmall)
+                                            Slider(
+                                                value = selectedLayer.opacity,
+                                                onValueChange = { onLayerOpacityChange(selectedLayer.id, it) },
+                                                onValueChangeFinished = onLayerOpacityFinish,
+                                                valueRange = 0f..1f,
+                                                enabled = !selectedLayer.locked
+                                            )
+                                        }
                                         if (selectedLayer != null && transformControlsLayerId == selectedLayer.id) {
                                             PanelCard(label("تحويل الطبقة", "Layer Transform")) {
                                                 @Composable
