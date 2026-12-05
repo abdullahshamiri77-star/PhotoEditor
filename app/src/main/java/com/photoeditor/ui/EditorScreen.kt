@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import kotlin.math.abs
 import kotlin.math.sign
@@ -445,6 +446,40 @@ fun EditorScreen(
                                                                 transformControlsLayerId = if (transformControlsLayerId == layer.id) null else layer.id
                                                             }
                                                         )
+                                                        .pointerInput(layer.id, layers.size) {
+                                                            var accumulated = 0f
+                                                            var visualIndex = latestLayers.asReversed().indexOfFirst { it.id == layer.id }
+                                                            val step = 52.dp.toPx()
+                                                            detectDragGesturesAfterLongPress(
+                                                                onDragStart = {
+                                                                    visualIndex = latestLayers.asReversed().indexOfFirst { it.id == layer.id }
+                                                                    accumulated = 0f
+                                                                    onSelectLayer(layer.id)
+                                                                    onLayerOrderMoveStart()
+                                                                },
+                                                                onDragEnd = {
+                                                                    accumulated = 0f
+                                                                    onLayerOrderMoveFinish()
+                                                                },
+                                                                onDragCancel = {
+                                                                    accumulated = 0f
+                                                                    onLayerOrderMoveFinish()
+                                                                }
+                                                            ) { change, delta ->
+                                                                change.consume()
+                                                                accumulated += delta.y
+                                                                while (accumulated <= -step && visualIndex > 0) {
+                                                                    visualIndex -= 1
+                                                                    onMoveLayer(layer.id, latestLayers.size - 1 - visualIndex)
+                                                                    accumulated += step
+                                                                }
+                                                                while (accumulated >= step && visualIndex < latestLayers.lastIndex) {
+                                                                    visualIndex += 1
+                                                                    onMoveLayer(layer.id, latestLayers.size - 1 - visualIndex)
+                                                                    accumulated -= step
+                                                                }
+                                                            }
+                                                        }
                                                         .background(if (selected) Color(0xFF303D4C) else Color(0xFF202329), RoundedCornerShape(3.dp))
                                                         .border(1.dp, if (selected) Color(0xFF4DA5F5) else Color(0xFF343941), RoundedCornerShape(3.dp))
                                                         .padding(horizontal = 3.dp),
@@ -458,7 +493,7 @@ fun EditorScreen(
                                                     ) { Text("▧", color = if (selected) Color(0xFF8BC5FF) else MutedText, style = MaterialTheme.typography.labelSmall) }
                                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
                                                         Text(layer.name, color = if (selected) Color(0xFF9BD0FF) else MainText, maxLines = 1, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, style = MaterialTheme.typography.labelSmall)
-                                                        var layerOpacityText by remember(layer.id) { mutableStateOf((layer.opacity * 100).toInt().toString()) }
+                                                        var layerOpacityText by remember(layer.id, layer.opacity) { mutableStateOf((layer.opacity * 100).toInt().toString()) }
                                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                                             Text(label("عتمة", "Opacity"), color = MutedText, style = MaterialTheme.typography.labelSmall)
                                                             OutlinedTextField(
